@@ -187,12 +187,12 @@
           },
           "devices": {
             "type": "array",
-            "maxItems": 2,
+            "maxItems": 3,
             "uniqueItems": true,
             "items": {
-              "enum": ["/dev/net/tun", "/dev/kvm"]
+              "enum": ["/dev/net/tun", "/dev/kvm", "/dev/fuse"]
             },
-            "description": "Admin-only host devices: the tunnel device and KVM; refused for deployer/preview identities."
+            "description": "Admin-only host devices: the tunnel device, KVM, and FUSE (/dev/fuse also adds container-namespaced CAP_SYS_ADMIN for FUSE mounts); refused for deployer/preview identities."
           }
         }
       }

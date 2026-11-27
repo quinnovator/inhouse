@@ -315,10 +315,17 @@ func (p *Podman) createContainer(ctx context.Context, r store.Revision, n, pod s
 	}
 	if len(c.Devices) > 0 {
 		devices := make([]any, 0, len(c.Devices))
+		var caps []string
 		for _, path := range c.Devices {
+			if path == "/dev/fuse" {
+				caps = append(caps, "CAP_SYS_ADMIN")
+			}
 			devices = append(devices, map[string]any{"path": path})
 		}
 		body["devices"] = devices
+		if len(caps) > 0 {
+			body["cap_add"] = caps
+		}
 	}
 	if len(c.Command) > 0 {
 		body["entrypoint"] = c.Command

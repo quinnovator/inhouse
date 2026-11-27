@@ -243,9 +243,10 @@ one changes nothing.
 
 ## Devices
 
-An administrator may give a container two host devices, and no others:
+An administrator may give a container three host devices, and no others:
 
 - `/dev/net/tun`, for a userspace VPN.
 - `/dev/kvm`, to run virtual machines, such as microVMs for sandboxed code.
+- `/dev/fuse`, to mount userspace filesystems inside the container.
 
-For example, `devices: [/dev/net/tun, /dev/kvm]`. A device grants no host networking or extra capabilities. Preview/deployer identities cannot request devices. The host must provide each device, readable and writable by the container's user (Fedora's `/dev/kvm` is mode 0666), and on SELinux hosts permit the container to open it: container-selinux allows KVM, while the tunnel device may need a policy module.
+For example, `devices: [/dev/net/tun, /dev/kvm, /dev/fuse]`. `/dev/net/tun` and `/dev/kvm` grant no host networking or extra capabilities. `/dev/fuse` adds `CAP_SYS_ADMIN` within the container's rootless user namespace so the container can mount FUSE filesystems; containers without `/dev/fuse` retain their normal capability set. Preview/deployer identities cannot request devices. The host must provide each device, readable and writable by the container's user (Fedora's `/dev/kvm` and `/dev/fuse` are mode 0666), and on SELinux hosts permit the container to open it: container-selinux allows KVM, while TUN and FUSE may need a policy module.

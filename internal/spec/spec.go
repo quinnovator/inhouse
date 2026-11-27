@@ -268,15 +268,16 @@ func (s *Stack) Validate() error {
 }
 
 // allowedDevices are the host devices an administrator may give a container:
-// the userspace tunnel device, for VPNs, and KVM, for virtual machines.
-var allowedDevices = map[string]bool{"/dev/net/tun": true, "/dev/kvm": true}
+// the userspace tunnel device, for VPNs; KVM, for virtual machines; and FUSE,
+// for userspace filesystems.
+var allowedDevices = map[string]bool{"/dev/net/tun": true, "/dev/kvm": true, "/dev/fuse": true}
 
 func (c *Container) validate(name string) error {
 	field := func(f string) string { return "containers." + name + "." + f }
 	seen := map[string]bool{}
 	for _, device := range c.Devices {
 		if !allowedDevices[device] {
-			return fmt.Errorf("%s: only /dev/net/tun and /dev/kvm are allowed", field("devices"))
+			return fmt.Errorf("%s: only /dev/net/tun, /dev/kvm, and /dev/fuse are allowed", field("devices"))
 		}
 		if seen[device] {
 			return fmt.Errorf("%s: %s is listed twice", field("devices"), device)

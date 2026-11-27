@@ -77,6 +77,64 @@ func TestLeftoverSecretsAreRemovedByLabel(t *testing.T) {
 	}
 }
 
+func TestCreateContainerFuseCapSysAdmin(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		devices []string
+		wantCap bool
+	}{
+		{"fuse", []string{"/dev/fuse"}, true},
+		{"all_devices", []string{"/dev/net/tun", "/dev/kvm", "/dev/fuse"}, true},
+		{"tun_and_kvm_only", []string{"/dev/net/tun", "/dev/kvm"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/containers/create") {
+					if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+						t.Errorf("decode create body: %v", err)
+					}
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"Id":"cid"}`))
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+
+			p := &Podman{client: &http.Client{Transport: rewriteTransport{server.URL, http.DefaultTransport}}}
+			rev := store.Revision{
+				Service: "ledger",
+				Rev:     1,
+				Hash:    "abc",
+				Spec: spec.Stack{
+					Name: "ledger",
+					Containers: map[string]spec.Container{
+						"ledger": {
+							Image:     "registry.example.test/ledger:1",
+							Port:      8080,
+							Devices:   tc.devices,
+							Resources: spec.Resources{Memory: "1Gi", CPUs: 1},
+						},
+					},
+				},
+			}
+			if err := p.createContainer(context.Background(), rev, "ledger", "pod-1", nil); err != nil {
+				t.Fatal(err)
+			}
+			caps, hasCaps := captured["cap_add"]
+			if tc.wantCap {
+				list, ok := caps.([]any)
+				if !ok || len(list) != 1 || list[0] != "CAP_SYS_ADMIN" {
+					t.Fatalf("expected cap_add=[CAP_SYS_ADMIN], got %#v", caps)
+				}
+			} else if hasCaps {
+				t.Fatalf("unexpected cap_add for non-fuse container: %#v", caps)
+			}
+		})
+	}
+}
+
 type rewriteTransport struct {
 	base string
 	next http.RoundTripper
