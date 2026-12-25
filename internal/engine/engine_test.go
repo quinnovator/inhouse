@@ -22,6 +22,7 @@ type fakeRuntime struct {
 	starts    map[string]int
 	stops     map[string]int
 	unhealthy map[int]bool // revisions whose checks fail
+	stuck     map[int]bool // revisions that don't stop
 	partial   bool         // Running reports false: some container is down
 	logs      string
 	upHook    func(store.Revision)
@@ -89,8 +90,11 @@ func (f *fakeRuntime) Check(_ context.Context, r store.Revision, _ string) error
 func (f *fakeRuntime) Stop(_ context.Context, r store.Revision) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.running[key(r)] = false
 	f.stops[key(r)]++
+	if f.stuck[r.Rev] && f.running[key(r)] {
+		return errors.New("containers still running")
+	}
+	f.running[key(r)] = false
 	return nil
 }
 func (f *fakeRuntime) Remove(_ context.Context, r store.Revision) error {
@@ -1197,6 +1201,44 @@ func TestRecreateIgnoresStackDrain(t *testing.T) {
 	old, _ := h.db.Revision(ctx, "notes", 1)
 	if old.State != store.Stopped || old.Port != 0 {
 		t.Fatalf("replaced recreate revision kept for the stack's drain: %+v", old)
+	}
+}
+
+// Two revisions must never write the same volumes, whichever one won't stop.
+func TestRecreateNeverRunsTwoRevisions(t *testing.T) {
+	for _, stuck := range []int{1, 2} {
+		h := setup(t)
+		raw := withVolume(stack("db", "docker.io/library/postgres:17", ""))
+		h.deploy(t, raw, "")
+		h.rt.stuck = map[int]bool{stuck: true}
+		h.rt.unhealthy = map[int]bool{2: true}
+		h.rt.upHook = func(r store.Revision) {
+			if other := fmt.Sprintf("db/%d", 3-r.Rev); h.rt.running[other] {
+				t.Errorf("started revision %d while %s was running", r.Rev, other)
+			}
+		}
+		ctx := context.Background()
+		o, err := h.Deploy(admin(), withVolume(stack("db", "docker.io/library/postgres:18a", "")), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // a pass reports what it can't stop; the next one tries again
+			_ = h.reconcile(ctx, "db")
+		}
+		if o, err = h.db.Operation(ctx, o.ID); err != nil || o.State != store.OpFailed {
+			t.Fatalf("revision %d stuck: %+v %v", stuck, o, err)
+		}
+		// Once it stops, the live revision comes back.
+		h.rt.mu.Lock()
+		h.rt.stuck = nil
+		h.rt.mu.Unlock()
+		live, err := h.db.Revision(ctx, "db", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = h.revive(ctx, live); err != nil || !h.rt.running["db/1"] || h.rt.running["db/2"] {
+			t.Fatalf("revision %d stuck: live revision did not recover: %v %v", stuck, err, h.rt.running)
+		}
 	}
 }
 

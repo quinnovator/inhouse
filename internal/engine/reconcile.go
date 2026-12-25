@@ -387,6 +387,9 @@ func (e *Engine) revive(ctx context.Context, r store.Revision) error {
 	if err != nil {
 		return err
 	}
+	if err = e.stopOthers(ctx, r); err != nil {
+		return err
+	}
 	if err = e.runtime.Up(ctx, r, env); err != nil {
 		return err
 	}
@@ -595,19 +598,9 @@ func (e *Engine) start(ctx context.Context, o store.Operation, r store.Revision)
 	}
 	if r.Spec.UpdateStrategy == spec.Recreate {
 		// Stop the old writer before its volumes are snapshotted or reused.
-		svc, err := e.store.Service(ctx, r.Service)
-		if err != nil {
-			return err
-		}
-		if svc.Current > 0 && svc.Current != r.Rev {
-			old, err := e.store.Revision(ctx, r.Service, svc.Current)
-			if err != nil {
-				return err
-			}
-			e.edges.Clear(r.Service)
-			if err = e.runtime.Stop(ctx, old); err != nil {
-				return failed(err)
-			}
+		e.edges.Clear(r.Service)
+		if err = e.stopOthers(ctx, r); err != nil {
+			return failed(err)
 		}
 	}
 	if o.RestoreFrom > 0 {
@@ -640,6 +633,28 @@ func (e *Engine) start(ctx context.Context, o store.Operation, r store.Revision)
 	return e.edges.Switch(r)
 }
 
+// stopOthers stops every other revision of a recreate service that still has
+// a pod, and fails unless they are all down: two revisions must never write
+// the same volumes. That includes a failed candidate whose stop failed.
+func (e *Engine) stopOthers(ctx context.Context, r store.Revision) error {
+	if r.Spec.UpdateStrategy != spec.Recreate {
+		return nil
+	}
+	revs, err := e.store.Revisions(ctx, r.Service)
+	if err != nil {
+		return err
+	}
+	for _, other := range revs {
+		if other.Rev == r.Rev || other.Port == 0 {
+			continue
+		}
+		if err = e.runtime.Stop(ctx, other); err != nil {
+			return fmt.Errorf("revision %d may still be running: %w", other.Rev, err)
+		}
+	}
+	return nil
+}
+
 // drain is how long the revision r replaces keeps serving what it has open.
 // A recreate update stopped it already, so the stack's drain doesn't apply.
 func (e *Engine) drain(r store.Revision) time.Duration {
@@ -656,7 +671,7 @@ func (e *Engine) fail(ctx context.Context, o store.Operation, r store.Revision, 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	cleanup, cancel := context.WithTimeout(ctx, 15*time.Second)
+	cleanup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := e.runtime.Stop(cleanup, r); err != nil {
 		_ = e.store.Event(ctx, r.Service, r.Rev, "reconciler", "stop_error", err.Error())

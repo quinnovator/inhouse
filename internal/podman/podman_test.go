@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/quinnovator/inhouse/internal/spec"
 	"github.com/quinnovator/inhouse/internal/store"
@@ -197,6 +198,27 @@ containers:
 	}
 	if e = p.Up(ctx, r, nil); e != nil {
 		t.Fatalf("restore stopped pod: %v", e)
+	}
+	// With one container down, Podman answers the pod's stop with 304 and
+	// leaves the other running.
+	web, sleeper := PodName(r)+"-web", PodName(r)+"-sleeper"
+	if e = p.call(ctx, "POST", "/containers/"+web+"/stop?timeout=1", nil, nil); e != nil {
+		t.Fatal(e)
+	}
+	var h *HTTPError
+	if e = p.call(ctx, "POST", "/pods/"+PodName(r)+"/stop?t=1", nil, nil); !errors.As(e, &h) || h.Status != http.StatusNotModified {
+		t.Logf("stopping a partly running pod no longer answers 304: %v", e)
+	}
+	var info containerInfo
+	if e = p.call(ctx, "GET", "/containers/"+sleeper+"/json", nil, &info); e != nil {
+		t.Fatal(e)
+	}
+	t.Logf("sleeper after Podman's pod stop: %s", info.State.Status)
+	if e = p.Stop(ctx, r); e != nil {
+		t.Fatal(e)
+	}
+	if active, e := p.activeMembers(ctx, r); e != nil || len(active) != 0 {
+		t.Fatalf("still active after Stop: %v %v", active, e)
 	}
 }
 
