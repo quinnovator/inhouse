@@ -63,6 +63,7 @@ More in [`examples/`](../examples).
 | `volumes` | Volume name → absolute mount path. Volumes belong to the service and survive deploys and rollbacks. |
 | `health` | See below. |
 | `resources` | `memory` (`4Mi`–`64Gi`, default `512Mi`) and `cpus` (`0.01`–`64`, default `1`). |
+| `stop_timeout` | Whole seconds from `1s` to `4m`: how long the container may take to stop before it is killed. See [Stopping](#stopping). |
 
 ## Health checks
 
@@ -198,6 +199,20 @@ replacing revision's `drain` applies.
 A `recreate` update stops the old revision before the new one starts, so it
 has nothing to drain.
 
+## Stopping
+
+When a revision stops, its containers get `SIGTERM`, or the image's own stop
+signal, together. Any still running 5 seconds later is killed.
+
+A container that has work to finish, such as writing its state or handing
+back a lease, sets `stop_timeout`. Containers with one are stopped first,
+each with its own time, and the others keep running until they are done. So
+a server can still reach its database while it shuts down. Set it on the
+container that needs the time, not on what it depends on.
+
+A `recreate` update, a restart or a stop waits for this, and the service is
+unavailable meanwhile. A container that exits sooner isn't waited for.
+
 ## Platform environment
 
 Every container gets these variables. A container's own `env` wins over
@@ -227,7 +242,7 @@ so far.
 
 Changes to the format either only add optional fields, which every spec
 written before them keeps working without, or come with a new version.
-`protocol`, `ports`, `routes` and `drain` were added this way: a spec
+`protocol`, `ports`, `routes`, `drain` and `stop_timeout` were added this way: a spec
 without them deploys, and hashes, exactly as before. A
 daemon that reads a new version still accepts every older one, so specs you
 have already written keep deploying after an upgrade.

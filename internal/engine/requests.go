@@ -587,6 +587,8 @@ type ContainerPlan struct {
 	Volumes   map[string]string `json:"volumes,omitempty"`
 	Devices   []string          `json:"devices,omitempty"`
 	Resources spec.Resources    `json:"resources"`
+	// StopTimeout is empty for a container stopped with the rest.
+	StopTimeout string `json:"stop_timeout,omitempty"`
 }
 
 type Plan struct {
@@ -615,7 +617,7 @@ func containers(s *spec.Stack) map[string]ContainerPlan {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		out[name] = ContainerPlan{c.Image, c.Port, c.Protocol, c.Ports, keys, c.Secrets, c.Volumes, c.Devices, c.Resources}
+		out[name] = ContainerPlan{c.Image, c.Port, c.Protocol, c.Ports, keys, c.Secrets, c.Volumes, c.Devices, c.Resources, c.StopTimeout}
 	}
 	return out
 }

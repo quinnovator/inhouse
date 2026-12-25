@@ -161,6 +161,10 @@
               }
             }
           },
+          "stop_timeout": {
+            "type": "string",
+            "description": "Go duration in whole seconds from 1s to 4m: how long the container may take to stop before it is killed. Containers with one stop first, while the others keep running. Default: all stop together, with 5s."
+          },
           "secrets": {
             "type": "object",
             "maxProperties": 128,

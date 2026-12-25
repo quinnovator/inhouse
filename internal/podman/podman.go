@@ -328,6 +328,9 @@ func (p *Podman) createContainer(ctx context.Context, r store.Revision, n, pod s
 			"cpu":    map[string]any{"period": 100000, "quota": int64(c.Resources.CPUs * 100000)},
 		},
 	}
+	if d := c.StopDuration(); d > 0 {
+		body["stop_timeout"] = int(d.Seconds()) // for stops inhouse doesn't make
+	}
 	if len(c.Devices) > 0 {
 		devices := make([]any, 0, len(c.Devices))
 		for _, path := range c.Devices {
@@ -408,7 +411,18 @@ func (p *Podman) Stop(ctx context.Context, r store.Revision) error {
 	if err = p.verifyMembers(ctx, pod, r); err != nil {
 		return err
 	}
-	last := p.call(ctx, "POST", "/pods/"+PodName(r)+"/stop?t=5", nil, nil)
+	// Containers with a stop timeout go first, so that what they still need,
+	// such as the stack's database, is there until they have finished.
+	patient := map[string]time.Duration{}
+	for _, c := range pod.Containers {
+		if d := r.Spec.Containers[strings.TrimPrefix(c.Name, PodName(r)+"-")].StopDuration(); d > 0 {
+			patient[c.ID] = d
+		}
+	}
+	last := p.stopContainers(ctx, patient)
+	if err = p.call(ctx, "POST", "/pods/"+PodName(r)+"/stop?t=5", nil, nil); err != nil {
+		last = err
+	}
 	var active []string
 	// A container that exits can be started again by its restart policy, so
 	// it takes two looks in a row that find nothing running.
@@ -422,7 +436,11 @@ func (p *Podman) Stop(ctx context.Context, r store.Revision) error {
 			}
 		} else {
 			quiet = 0
-			if err = p.stopContainers(ctx, active); err != nil {
+			again := map[string]time.Duration{}
+			for _, id := range active {
+				again[id] = stopDefault
+			}
+			if err = p.stopContainers(ctx, again); err != nil {
 				last = err
 			}
 		}
@@ -438,6 +456,8 @@ func (p *Podman) Stop(ctx context.Context, r store.Revision) error {
 const (
 	stopTries  = 10
 	stopSettle = 200 * time.Millisecond
+	// stopDefault is the time to stop of a container that sets none.
+	stopDefault = 5 * time.Second
 )
 
 // activeMembers lists the pod's containers that may still have a process.
@@ -478,18 +498,22 @@ func (p *Podman) activeMembers(ctx context.Context, r store.Revision) ([]string,
 	return active, nil
 }
 
-// stopContainers stops the containers together, as stopping their pod does.
-func (p *Podman) stopContainers(ctx context.Context, ids []string) error {
-	errs := make([]error, len(ids))
+// stopContainers stops the containers together, as stopping their pod does,
+// and kills each one that takes longer than its timeout.
+func (p *Podman) stopContainers(ctx context.Context, timeouts map[string]time.Duration) error {
+	errs := make([]error, len(timeouts))
 	var wg sync.WaitGroup
-	for i, id := range ids {
+	i := 0
+	for id, d := range timeouts {
+		slot := &errs[i]
+		i++
 		wg.Go(func() {
-			err := p.call(ctx, "POST", "/containers/"+id+"/stop?timeout=5", nil, nil)
+			err := p.call(ctx, "POST", "/containers/"+id+"/stop?timeout="+strconv.Itoa(int(d.Seconds())), nil, nil)
 			var h *HTTPError
 			if isMissing(err) || errors.As(err, &h) && h.Status == http.StatusNotModified {
 				err = nil
 			}
-			errs[i] = err
+			*slot = err
 		})
 	}
 	wg.Wait()

@@ -47,6 +47,9 @@ const (
 	MaxListeners = 64
 	// MaxDrain bounds how long a replaced revision keeps its connections.
 	MaxDrain = 24 * time.Hour
+	// MaxStopTimeout bounds how long a container may take to stop. It is
+	// below the Podman client's own timeout.
+	MaxStopTimeout = 4 * time.Minute
 )
 
 var (
@@ -103,6 +106,10 @@ type Container struct {
 	Volumes   map[string]string `json:"volumes,omitempty" yaml:"volumes"`
 	Health    Health            `json:"health" yaml:"health"`
 	Resources Resources         `json:"resources" yaml:"resources"`
+	// StopTimeout gives the container time to finish its work once told to
+	// stop, while the containers that don't set one keep running. Empty stops
+	// it with the rest of the stack.
+	StopTimeout string `json:"stop_timeout,omitempty" yaml:"stop_timeout"`
 	// SecretVersions pins each referenced secret to the hash of the exact
 	// ciphertext a revision was created with. It is set by the platform.
 	SecretVersions map[string]string `json:"secret_versions,omitempty" yaml:"-"`
@@ -286,6 +293,11 @@ func (c *Container) validate(name string) error {
 	host, _, _ := strings.Cut(c.Image, "/")
 	if c.Image == "" || strings.ContainsAny(c.Image, " \t\r\n") || !strings.Contains(c.Image, "/") || !strings.ContainsAny(host, ".:") {
 		return fmt.Errorf("%s: use a fully qualified reference such as docker.io/library/nginx:1", field("image"))
+	}
+	if c.StopTimeout != "" {
+		if d, err := time.ParseDuration(c.StopTimeout); err != nil || d < time.Second || d > MaxStopTimeout || d%time.Second != 0 {
+			return fmt.Errorf("%s: expected whole seconds from 1s to 4m", field("stop_timeout"))
+		}
 	}
 	if c.Port < 0 || c.Port > 65535 {
 		return fmt.Errorf("%s: expected 1–65535", field("port"))
@@ -472,6 +484,21 @@ func (s Stack) HostPorts() []string {
 func (s Stack) DrainDuration() time.Duration {
 	d, _ := time.ParseDuration(s.Drain)
 	return d
+}
+
+// StopDuration returns the container's stop timeout, or zero for the default.
+func (c Container) StopDuration() time.Duration {
+	d, _ := time.ParseDuration(c.StopTimeout)
+	return d
+}
+
+// StopDuration returns the longest stop timeout in the stack.
+func (s Stack) StopDuration() time.Duration {
+	var longest time.Duration
+	for _, c := range s.Containers {
+		longest = max(longest, c.StopDuration())
+	}
+	return longest
 }
 
 // Memory parses a quantity such as 512Mi, 1G or 1048576 into bytes.

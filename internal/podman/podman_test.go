@@ -113,7 +113,8 @@ containers:
   sleeper:
     image: docker.io/library/alpine:3.22
     command: ["sh", "-c"]
-    args: ["echo service=$INHOUSE_SERVICE; while :; do nc -u -l -p 5000 -e cat; done"]
+    args: ["trap 'sleep 6; exit 0' TERM; echo service=$INHOUSE_SERVICE; while :; do nc -u -l -p 5000 -e cat & wait $!; done"]
+    stop_timeout: 20s
     ports: [{port: 5000, protocol: udp}]
     health: {command: ["true"]}
   web:
@@ -195,6 +196,24 @@ containers:
 	}
 	if e = p.Stop(ctx, r); e != nil {
 		t.Fatal(e)
+	}
+	// The sleeper takes longer to stop than the default allows. Its
+	// stop_timeout lets it finish, and the web server outlasts it.
+	finished := func(n string) (at time.Time, code int) {
+		var c struct {
+			State struct {
+				FinishedAt time.Time
+				ExitCode   int
+			}
+		}
+		if e := p.call(ctx, "GET", "/containers/"+PodName(r)+"-"+n+"/json", nil, &c); e != nil {
+			t.Fatal(e)
+		}
+		return c.State.FinishedAt, c.State.ExitCode
+	}
+	slept, code := finished("sleeper")
+	if served, _ := finished("web"); code != 0 || !slept.Before(served) {
+		t.Fatalf("sleeper exited with %d at %s, web at %s", code, slept, served)
 	}
 	if e = p.Up(ctx, r, nil); e != nil {
 		t.Fatalf("restore stopped pod: %v", e)

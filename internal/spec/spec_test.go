@@ -148,7 +148,7 @@ func TestNewFieldsLeaveOldSpecsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(s)
-	for _, key := range []string{"routes", "ports", "protocol", "drain"} {
+	for _, key := range []string{"routes", "ports", "protocol", "drain", "stop_timeout"} {
 		if strings.Contains(string(raw), `"`+key+`"`) {
 			t.Errorf("stored spec gained %q: %s", key, raw)
 		}
@@ -210,6 +210,21 @@ func TestExamplesParse(t *testing.T) {
 		}
 		if _, err = Parse(raw); err != nil {
 			t.Errorf("%s: %v", f, err)
+		}
+	}
+}
+
+func TestStopTimeout(t *testing.T) {
+	with := func(v string) string {
+		return "name: a\ncontainers:\n  web: {image: docker.io/a/b:1, port: 80, stop_timeout: " + v + "}\n  db: {image: docker.io/a/c:1}\n"
+	}
+	s, err := Parse([]byte(with("4m")))
+	if err != nil || s.StopDuration() != 4*time.Minute || s.Containers["db"].StopDuration() != 0 {
+		t.Fatal(err, s.StopDuration(), s.Containers["db"].StopDuration())
+	}
+	for _, v := range []string{"0s", "500ms", "1500ms", "5m", "-1s", "soon"} {
+		if _, err := Parse([]byte(with(v))); err == nil || !strings.Contains(err.Error(), "containers.web.stop_timeout") {
+			t.Errorf("%s: %v", v, err)
 		}
 	}
 }

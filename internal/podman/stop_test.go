@@ -21,6 +21,7 @@ type stopServer struct {
 	status map[string]string // by container ID
 	stuck  string            // ignores its stop
 	again  string            // its restart policy starts it once more
+	stops  []string          // the stop calls, in order
 }
 
 func (s *stopServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +37,9 @@ func (s *stopServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"Id": "mine", "Labels": labels, "InfraContainerID": "infra", "Containers": members})
 		return
+	}
+	if strings.HasSuffix(path, "/stop") {
+		s.stops = append(s.stops, strings.TrimPrefix(path, "/")+"?"+r.URL.RawQuery)
 	}
 	if path == "/pods/svc-hello-r1/stop" {
 		for _, status := range s.status {
@@ -71,10 +75,15 @@ func (s *stopServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func stopWith(t *testing.T, s *stopServer) error {
 	t.Helper()
+	return stopSpec(t, s, map[string]spec.Container{"web": {Port: 80}, "db": {}})
+}
+
+func stopSpec(t *testing.T, s *stopServer, containers map[string]spec.Container) error {
+	t.Helper()
 	server := httptest.NewServer(s)
 	defer server.Close()
 	p := &Podman{client: &http.Client{Transport: rewriteTransport{server.URL, http.DefaultTransport}}}
-	return p.Stop(context.Background(), store.Revision{Service: "hello", Rev: 1, Hash: "hash", Spec: spec.Stack{Containers: map[string]spec.Container{"web": {Port: 80}, "db": {}}}})
+	return p.Stop(context.Background(), store.Revision{Service: "hello", Rev: 1, Hash: "hash", Spec: spec.Stack{Containers: containers}})
 }
 
 func (s *stopServer) allExited() bool {
@@ -116,5 +125,18 @@ func TestStopFailsWhileContainerRuns(t *testing.T) {
 	s := &stopServer{status: map[string]string{"infra": "running", "web": "exited", "db": "running"}, stuck: "db"}
 	if err := stopWith(t, s); err == nil || !strings.Contains(err.Error(), "still running") {
 		t.Fatalf("stop of a stuck container returned %v", err)
+	}
+}
+
+// web needs db until it has stopped, so db must not be told to stop, on its
+// own or with the pod, before web has.
+func TestStopTimeoutGoesFirst(t *testing.T) {
+	s := &stopServer{status: map[string]string{"infra": "running", "web": "running", "db": "running"}}
+	err := stopSpec(t, s, map[string]spec.Container{"web": {Port: 80, StopTimeout: "4m"}, "db": {}})
+	if err != nil || !s.allExited() {
+		t.Fatalf("%v, containers %v", err, s.status)
+	}
+	if len(s.stops) < 3 || s.stops[0] != "containers/web/stop?timeout=240" || s.stops[1] != "pods/svc-hello-r1/stop?t=5" {
+		t.Fatalf("stops in order: %v", s.stops)
 	}
 }

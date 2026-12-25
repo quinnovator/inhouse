@@ -671,7 +671,7 @@ func (e *Engine) fail(ctx context.Context, o store.Operation, r store.Revision, 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	cleanup, cancel := context.WithTimeout(ctx, 30*time.Second)
+	cleanup, cancel := context.WithTimeout(ctx, 30*time.Second+r.Spec.StopDuration())
 	defer cancel()
 	if err := e.runtime.Stop(cleanup, r); err != nil {
 		_ = e.store.Event(ctx, r.Service, r.Rev, "reconciler", "stop_error", err.Error())
