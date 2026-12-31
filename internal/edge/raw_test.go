@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -65,6 +66,7 @@ func (u *udpEcho) peers() int {
 
 // askUDP sends msg up to attempts times, half a second apart, until an
 // answer arrives: the first datagrams may race the tailnet path coming up.
+// A msg sent twice is answered twice, so answers to an earlier msg are skipped.
 func askUDP(ctx context.Context, pc net.PacketConn, to net.Addr, msg string, attempts int) (string, error) {
 	buf := make([]byte, 2048)
 	for range attempts {
@@ -72,9 +74,14 @@ func askUDP(ctx context.Context, pc net.PacketConn, to net.Addr, msg string, att
 			return "", err
 		}
 		_ = pc.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-		n, _, err := pc.ReadFrom(buf)
-		if err == nil {
-			return string(buf[:n]), nil
+		for {
+			n, _, err := pc.ReadFrom(buf)
+			if err != nil {
+				break
+			}
+			if got := string(buf[:n]); strings.HasSuffix(got, ": "+msg) {
+				return got, nil
+			}
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
